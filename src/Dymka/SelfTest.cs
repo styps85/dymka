@@ -2169,6 +2169,7 @@ sealed class SelfTest
             await TestSuggestionsAsync();
             await TestRussianCaAsync();
             await TestDownloadsAsync();
+            await McpSelfTest.RunAsync(Check);
             await TestAudioAndPipAsync();
             await TestTabMenuAsync();
             await TestWallpaperAndDragAsync();

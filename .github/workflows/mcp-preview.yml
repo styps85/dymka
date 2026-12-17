@@ -1,0 +1,42 @@
+name: Проверка экспериментального MCP
+on:
+  push:
+    branches: [feature/mcp-integration]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Тесты ядра
+        run: dotnet run --project tests/Dymka.Tests -c Release
+      - name: Сборка экспериментальной копии
+        run: dotnet publish src/Dymka/Dymka.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o dist/preview
+      - name: Проверка MCP (транспорт и границы доступа)
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'mcp-selftest.txt'
+          $p = Start-Process -FilePath 'dist/preview/Dymka.exe' -ArgumentList @('--mcp-selftest', ('"' + $report + '"')) -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'MCP smoke test timeout' }
+          if (-not (Test-Path -LiteralPath $report)) { throw 'MCP selftest report missing' }
+          Get-Content -LiteralPath $report -Encoding UTF8
+          if ($p.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Raw -Encoding UTF8) -notmatch 'MCP SELFTEST OK') { throw 'MCP selftest failed' }
+          Copy-Item -LiteralPath $report -Destination dist/preview/mcp-selftest.txt
+      - name: Пуск с отдельным профилем
+        shell: pwsh
+        run: |
+          '@echo off' | Set-Content dist/preview/Run-MCP-preview.cmd -Encoding ascii
+          'start "" "%~dp0Dymka.exe" --mcp-preview' | Add-Content dist/preview/Run-MCP-preview.cmd -Encoding ascii
+          Copy-Item -LiteralPath docs/MCP-PREVIEW.md -Destination dist/preview/MCP-PREVIEW.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dymka-MCP-preview
+          retention-days: 7
+          path: dist/preview

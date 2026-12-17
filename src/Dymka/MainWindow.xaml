@@ -370,6 +370,7 @@
                 </Border>
               </StackPanel>
             </Border>
+            <Button Style="{StaticResource MenuRow}" Click="McpPanel_Click" Content="ChatGPT / MCP"/>
             <Button Style="{StaticResource MenuRow}" Click="Settings_Click">
               <StackPanel Orientation="Horizontal">
                 <local:Glyph Data="{StaticResource IcSettings}" Size="17" Foreground="{DynamicResource Ink2}" Margin="0,0,10,0"/>
@@ -733,6 +734,7 @@
                 <local:Glyph Data="{StaticResource IcTrash}" Size="16" Foreground="{DynamicResource Ink2}" Margin="0,0,12,0"/>
                 <TextBlock Text="Удалить cookie и данные сайтов…" VerticalAlignment="Center"/></DockPanel>
             </Button>
+            <Button Style="{StaticResource MenuRow}" Click="McpPanel_Click" Content="ChatGPT / MCP"/>
             <Button Style="{StaticResource MenuRow}" Click="Settings_Click">
               <DockPanel>
                 <local:Glyph Data="{StaticResource IcSettings}" Size="16" Foreground="{DynamicResource Ink2}" Margin="0,0,12,0"/>

@@ -9,6 +9,7 @@ namespace Dymka;
 public partial class App : Application
 {
     static string _logPath = "";
+    public static bool McpPreview { get; private set; }
 
     public static string VersionText
     {
@@ -76,6 +77,11 @@ public partial class App : Application
 
         string? selfTest = null, dataDir = null, url = null, memTest = null;
         var args = e.Args;
+        if (args.Length == 2 && args[0] == "--mcp-selftest")
+        {
+            _ = RunMcpSelfTestAsync(args[1]);
+            return;
+        }
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--selftest" && i + 1 < args.Length) selfTest = args[++i];
@@ -84,12 +90,15 @@ public partial class App : Application
             else if (!args[i].StartsWith("--")) url = args[i];
         }
 
+        // Тестовая сборка не касается рабочего профиля и установленной версии.
+        McpPreview = args.Contains("--mcp-preview");
+        if (McpPreview) dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Dymka-McpPreview");
         dataDir ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Dymka");
         Directory.CreateDirectory(dataDir);
         _logPath = Path.Combine(dataDir, "log.txt");
         ScrubIncognitoLines(_logPath);
 
-        if (args.Contains("--uninstall"))
+        if (!McpPreview && args.Contains("--uninstall"))
         {
             var (i, wipe) = Dialogs.Show(null, "Удалить «Дымку»?",
                 "Будут удалены программа, ярлыки и запись в списке приложений Windows. Настройки, пароли, карточки и плитки " +
@@ -100,7 +109,7 @@ public partial class App : Application
             return;
         }
         // запущена старая копия (из «Загрузок», Program Files), а установлена такая же или новее - открываем установленную
-        if (selfTest == null && memTest == null && AppInstall.ShouldForward(out var installedVersion))
+        if (!McpPreview && selfTest == null && memTest == null && AppInstall.ShouldForward(out var installedVersion))
         {
             Log($"Запущена копия {VersionText} из {Environment.ProcessPath}; установлена версия {installedVersion} - открываю её");
             try
@@ -137,6 +146,24 @@ public partial class App : Application
         var w = new MainWindow(settings, dataDir, selfTest, url) { MemTestFile = memTest };
         MainWindow = w;
         w.Show();
+    }
+
+    async Task RunMcpSelfTestAsync(string report)
+    {
+        var lines = new List<string>();
+        int failures = 0;
+        try
+        {
+            await McpSelfTest.RunAsync((ok, what) =>
+            {
+                lines.Add((ok ? "OK " : "FAIL ") + what);
+                if (!ok) failures++;
+            });
+        }
+        catch (Exception ex) { failures++; lines.Add(ex.ToString()); }
+        lines.Add(failures == 0 ? "MCP SELFTEST OK" : "MCP SELFTEST FAILED");
+        try { File.WriteAllLines(report, lines); } catch { failures++; }
+        Shutdown(failures == 0 ? 0 : 1);
     }
 
     /// <summary>Ошибка записи в папку данных при запуске (пусто - всё в порядке).</summary>

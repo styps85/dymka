@@ -271,14 +271,14 @@ public partial class MainWindow : Window
         if (first && _settings.AutoUpdateLists && _selfTestDir == null && DateTime.Now - _settings.LastListUpdate > TimeSpan.FromDays(7))
             _ = UpdateListsAsync();
 
-        if (first && _selfTestDir == null && MemTestFile == null)
+        if (first && !App.McpPreview && _selfTestDir == null && MemTestFile == null)
         {
             AppInstall.NoteRunningVersion();
             if (AppInstall.CanInstall && !AppInstall.RunningInstalled && !_settings.InstallOfferDeclined)
                 _ = OfferInstallAsync();
         }
 
-        if (first && _settings.CheckUpdates && _selfTestDir == null && MemTestFile == null)
+        if (first && !App.McpPreview && _settings.CheckUpdates && _selfTestDir == null && MemTestFile == null)
             _ = CheckUpdatesAsync(silent: true);
 
         if (_selfTestDir != null)
@@ -1045,6 +1045,7 @@ public partial class MainWindow : Window
     /// Если место уже выбрали в окне самого движка (Ctrl+S, просмотрщик PDF), второе окно не показываем.</summary>
     void ChooseDownloadPath(BrowserTab tab, CoreWebView2DownloadStartingEventArgs e, string name, Action onCancel)
     {
+        if (McpControlWindow.TryRouteDownload(tab, e, onCancel)) return;
         var folder = Directory.Exists(_settings.DownloadFolder) ? _settings.DownloadFolder : "";
         string engineDefault = "";
         try { engineDefault = tab.Core?.Profile.DefaultDownloadFolderPath ?? ""; } catch { }
@@ -2011,6 +2012,7 @@ public partial class MainWindow : Window
 
     async Task CheckUpdatesAsync(bool silent)
     {
+        if (App.McpPreview) { if (!silent) ShowToast("Обновления отключены в тестовой версии MCP."); return; }
         UpdateResult result;
         try
         {
