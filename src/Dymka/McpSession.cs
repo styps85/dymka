@@ -309,28 +309,44 @@ sealed class McpSession
         if (!Running || !Allowed(core.Source) || core.Source != snap.Url || tab.Core != core)
             return McpResult.Fail("Страница изменилась после подтверждения.");
         if (job != null) { job.Deadline = DateTime.UtcNow.AddSeconds(35); _downloads.Add(job.Id, job); }
+        // Для PDF на том же origin явно просим браузер скачать файл, а не открыть PDF viewer.
+        // Остальные ссылки/кнопки работают как обычно; ограничение источника сохраняется в TryRouteDownload.
+        string click = name == "download_file"
+            ? "e.scrollIntoView({block:'center'});" +
+              "if(e.tagName==='A'&&new URL(e.href).origin===location.origin&&/\\.pdf$/i.test(new URL(e.href).pathname)){" +
+              "const prev=e.getAttribute('download');try{if(prev===null)e.setAttribute('download','');e.click();}" +
+              "finally{if(prev===null)e.removeAttribute('download');else e.setAttribute('download',prev);}}" +
+              "else e.click();"
+            : "e.scrollIntoView({block:'center'});e.click();";
         string action = value == null
-            ? "e.scrollIntoView({block:'center'});e.click();"
+            ? click
             : "if(!describe(e).editable||sensitive(e))return {ok:false};" +
                 "const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;" +
                 "Object.getOwnPropertyDescriptor(proto,'value').set.call(e," + JsonSerializer.Serialize(value) + ");" +
                 "e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));";
+        // WebView2 может вернуть свойства объекта в другом порядке. Сравниваем все поля,
+        // а не их сериализованное представление; при любом расхождении действие запрещено.
         string script = "(()=>{" + Scan + "const e=es[" + index + "];if(location.href!==" +
-            JsonSerializer.Serialize(snap.Url) + "||!e||JSON.stringify(describe(e))!==" +
-            "JSON.stringify(" + expected.GetRawText() + "))return {ok:false};" + action + "return {ok:true}})()";
+            JsonSerializer.Serialize(snap.Url) + "||!e)return {ok:false};" +
+            "const actual=describe(e),expected=JSON.parse(" + JsonSerializer.Serialize(expected.GetRawText()) + ");" +
+            "if(Object.keys(actual).length!==Object.keys(expected).length||" +
+            "!Object.keys(actual).every(k=>Object.prototype.hasOwnProperty.call(expected,k)&&actual[k]===expected[k]))" +
+            "return {ok:false};" + action + "return {ok:true}})()";
         _snapshots.Remove(id);
         try
         {
             string raw = await core.ExecuteScriptAsync(script);
             ct.ThrowIfCancellationRequested();
-            if (raw.Contains("\"ok\":false", StringComparison.Ordinal))
+            using var result = JsonDocument.Parse(raw);
+            if (result.RootElement.ValueKind != JsonValueKind.Object ||
+                !result.RootElement.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
             {
-                if (job != null) { job.State = "failed"; job.Error = "Элемент изменился."; }
-                return McpResult.Fail("Элемент изменился. Получите новый снимок страницы.");
+                if (job != null && job.State == "waiting") { job.State = "failed"; job.Error = "Элемент изменился или недоступен."; }
+                return McpResult.Fail("Элемент изменился или недоступен. Получите новый снимок страницы.");
             }
             if (job != null) return McpResult.Ok(new { download_id = job.Id, state = job.State,
                 note = "Завершение подтверждается только инструментом get_download_status." });
-            return McpResult.Ok(new { state = raw.Contains("\"ok\":true", StringComparison.Ordinal) ? "performed" : "uncertain",
+            return McpResult.Ok(new { state = "performed",
                 note = "Проверьте новую страницу через read_page. Результат отправки формы не подтверждён." });
         }
         catch
