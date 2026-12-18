@@ -177,7 +177,7 @@ static class McpTools
             annotations = new { readOnlyHint = read, destructiveHint = !read, idempotentHint = read, openWorldHint = true } };
 
     public static readonly string[] Names = { "list_tabs", "open_tab", "navigate", "read_page", "click_element",
-        "fill_form", "download_file", "get_download_status", "take_screenshot", "wait_for_element" };
+        "fill_form", "download_file", "save_current_pdf", "get_download_status", "take_screenshot", "wait_for_element" };
 
     public static readonly object[] Definitions =
     {
@@ -194,6 +194,9 @@ static class McpTools
         Def("download_file", "Подтвердить скачивание по элементу страницы в выбранную локально папку; возвращает ID операции.", false,
             new[]{"tab_id","element_ref"},("tab_id",Str("ID вкладки")),("element_ref",Str("Ссылка/кнопка скачивания")),
             ("relative_folder",Str("Необязательная подпапка существующей разрешённой папки, без компонентов .."))),
+        Def("save_current_pdf", "Сохранить уже открытый PDF через штатный просмотрщик. Требует местного подтверждения, проверяет MIME-тип PDF и возвращает ID операции.", false,
+            new[]{"tab_id"},("tab_id",Str("ID вкладки с открытым PDF")),
+            ("relative_folder",Str("Необязательная существующая подпапка разрешённой папки"))),
         Def("get_download_status", "Проверить состояние скачивания и окончательный путь после завершения.", true,
             new[]{"download_id"},("download_id",Str("ID операции"))),
         Def("take_screenshot", "Снимок именно выделенной вкладки, а не всего рабочего стола.", true,

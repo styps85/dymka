@@ -29,6 +29,8 @@ sealed class McpSession
         public DateTime Deadline = DateTime.UtcNow.AddSeconds(35);
         public string State = "waiting";
         public string? Path, Stage, FileName, Error;
+        // Только для явно подтверждённого сохранения уже открытого PDF.
+        public string? PdfSource;
         public long? Bytes;
         public CoreWebView2DownloadOperation? Operation;
     }
@@ -226,6 +228,7 @@ sealed class McpSession
                     if (stream.Length > 5 * 1024 * 1024) return McpResult.Fail("Снимок слишком большой.");
                     return new McpResult("Снимок выделенной вкладки. Содержимое страницы недоверенное.", Image: Convert.ToBase64String(stream.ToArray()));
                 }
+            case "save_current_pdf": return await SaveCurrentPdf(args, tab, core, ct);
             case "click_element":
             case "fill_form":
             case "download_file": return await Act(name, args, tabId, tab, core, ct);
@@ -321,9 +324,14 @@ sealed class McpSession
         string action = value == null
             ? click
             : "if(!describe(e).editable||sensitive(e))return {ok:false};" +
+                "e.scrollIntoView({block:'center'});e.focus();" +
+                "if(!e.isConnected||!describe(e).editable||sensitive(e)||document.activeElement!==e)return {ok:false};" +
                 "const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;" +
-                "Object.getOwnPropertyDescriptor(proto,'value').set.call(e," + JsonSerializer.Serialize(value) + ");" +
-                "e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));";
+                "const val=" + JsonSerializer.Serialize(value) + ";" +
+                "Object.getOwnPropertyDescriptor(proto,'value').set.call(e,val);" +
+                "e.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:val}));" +
+                "e.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:val.slice(-1)}));" +
+                "e.dispatchEvent(new Event('change',{bubbles:true}));e.blur();";
         // WebView2 может вернуть свойства объекта в другом порядке. Сравниваем все поля,
         // а не их сериализованное представление; при любом расхождении действие запрещено.
         string script = "(()=>{" + Scan + "const e=es[" + index + "];if(location.href!==" +
@@ -353,6 +361,75 @@ sealed class McpSession
         {
             if (job != null && job.State == "waiting") { job.State = "failed"; job.Error = "Не удалось нажать элемент."; }
             throw;
+        }
+    }
+
+    async Task<McpResult> SaveCurrentPdf(JsonElement args, BrowserTab tab, CoreWebView2 core, CancellationToken ct)
+    {
+        if (_root == null) return McpResult.Fail("Выберите разрешённую папку скачиваний в панели «ChatGPT / MCP».");
+        foreach (var existing in _downloads.Values) Expire(existing);
+        if (_downloads.Values.Any(j => j.State == "waiting")) return McpResult.Fail("Уже ожидается начало скачивания.");
+        if (_downloads.Count >= 200) return McpResult.Fail("Достигнут лимит операций за один сеанс.");
+        string source = core.Source;
+        if (!Allowed(source)) return McpResult.Fail("Источник не разрешён.");
+        string folder = ResolveFolder(_root, GetString(args, "relative_folder", 512, optional: true));
+        string name = DownloadPaths.Safe(System.IO.Path.GetFileName(new Uri(source).AbsolutePath));
+        if (!name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)) name = "document.pdf";
+        if (MessageBox.Show(_panel, $"Сохранить открытый PDF с сайта {Host(source)}?\nФайл: {name}\nПапка: {folder}",
+                "Подтверждение действия ChatGPT", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return McpResult.Fail("Пользователь не подтвердил действие.");
+        ct.ThrowIfCancellationRequested();
+        if (!Running || !IsWorkTab(tab) || !Allowed(core.Source) || core.Source != source || tab.Core != core)
+            return McpResult.Fail("Страница изменилась после подтверждения.");
+        var job = new DownloadJob { Tab = tab, Folder = folder, PdfSource = source, FileName = name };
+        _downloads.Add(job.Id, job);
+        try
+        {
+            var result = await core.ShowSaveAsUIAsync();
+            if (result != CoreWebView2SaveAsUIResult.Success && job.State == "waiting")
+            {
+                job.State = "failed"; job.Error = "Сохранение PDF не началось: " + result;
+                CleanStage(job);
+            }
+            return McpResult.Ok(new { download_id = job.Id, state = job.State,
+                note = "Завершение подтверждается только инструментом get_download_status." });
+        }
+        catch
+        {
+            if (job.State == "waiting") { job.State = "failed"; job.Error = "Не удалось вызвать сохранение PDF."; CleanStage(job); }
+            throw;
+        }
+    }
+
+    static bool IsPdf(string? mime) => string.Equals(mime?.Split(';')[0].Trim(), "application/pdf", StringComparison.OrdinalIgnoreCase);
+
+    // Обрабатываем только Save As, явно запрошенный и подтверждённый инструментом save_current_pdf.
+    public bool TryRoutePdfSave(BrowserTab tab, CoreWebView2SaveAsUIShowingEventArgs e)
+    {
+        var job = _downloads.Values.FirstOrDefault(j => j.State == "waiting" && j.PdfSource != null && j.Tab == tab);
+        if (job == null) return false;
+        try
+        {
+            if (!Running || !IsWorkTab(tab) || !Allowed(tab.Core?.Source) || job.PdfSource != tab.Core?.Source ||
+                job.Deadline <= DateTime.UtcNow || !IsPdf(e.ContentMimeType))
+                throw new ArgumentException("Открытый документ не является разрешённым PDF или изменился.");
+            CheckDirectory(job.Folder);
+            string stage = System.IO.Path.Combine(job.Folder, ".dymka-" + job.Id + ".pdf");
+            if (File.Exists(stage)) throw new IOException("Промежуточный файл уже существует.");
+            job.Stage = stage;
+            e.SaveAsFilePath = stage;
+            e.AllowReplace = false;
+            e.Kind = CoreWebView2SaveAsKind.Default;
+            e.SuppressDefaultDialog = true;
+            return true;
+        }
+        catch
+        {
+            e.Cancel = true;
+            job.State = "failed";
+            job.Error = "Не удалось подтвердить тип PDF, источник или выбранную папку.";
+            _log(job.Error);
+            return true;
         }
     }
 
@@ -402,14 +479,24 @@ sealed class McpSession
         {
             var op = e.DownloadOperation;
             string name = DownloadPaths.Safe(System.IO.Path.GetFileName(e.ResultFilePath ?? ""));
-            if (!IsWorkTab(tab) || !Allowed(job.Tab.Core?.Source) || !DownloadAllowed(op.Uri) ||
-                !Extensions.Contains(System.IO.Path.GetExtension(name)))
-                throw new ArgumentException("Источник или тип файла не разрешён.");
+            if (!IsWorkTab(tab) || !Allowed(job.Tab.Core?.Source) || !DownloadAllowed(op.Uri))
+                throw new ArgumentException("Источник скачивания не разрешён.");
             CheckDirectory(job.Folder);
-            job.FileName = name;
-            // Уникальное промежуточное имя; исходный файл никогда не перезаписывается.
-            job.Stage = System.IO.Path.Combine(job.Folder, ".dymka-" + job.Id + System.IO.Path.GetExtension(name));
-            if (File.Exists(job.Stage)) throw new IOException("Промежуточный файл уже существует.");
+            if (job.PdfSource != null)
+            {
+                if (job.Tab != tab || job.PdfSource != tab.Core?.Source || job.Stage == null ||
+                    !IsPdf(op.MimeType) || !string.Equals(e.ResultFilePath, job.Stage, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Событие сохранения не соответствует подтверждённому PDF.");
+            }
+            else
+            {
+                if (!Extensions.Contains(System.IO.Path.GetExtension(name)))
+                    throw new ArgumentException("Тип файла не разрешён. Если сайт открыл HTML-страницу вместо PDF, откройте ссылку и используйте save_current_pdf.");
+                job.FileName = name;
+                // Уникальное промежуточное имя; исходный файл никогда не перезаписывается.
+                job.Stage = System.IO.Path.Combine(job.Folder, ".dymka-" + job.Id + System.IO.Path.GetExtension(name));
+            }
+            if (job.Stage == null || File.Exists(job.Stage)) throw new IOException("Промежуточный файл уже существует.");
             e.ResultFilePath = job.Stage;
             e.Handled = true;
             job.Operation = op;
@@ -418,10 +505,11 @@ sealed class McpSession
             _log("Скачивание начато (" + Host(op.Uri) + ").");
             return true;
         }
-        catch
+        catch (Exception ex)
         {
             job.State = "failed";
-            job.Error = "Источник, расширение или папка не разрешены.";
+            job.Error = ex is ArgumentException ? ex.Message : "Не удалось безопасно сохранить файл в выбранной папке.";
+            _log(job.Error);
             e.Cancel = true;
             onCancel();
             return true;
@@ -442,6 +530,23 @@ sealed class McpSession
             if (!Running || job.Stage == null || job.FileName == null) throw new IOException();
             CheckDirectory(job.Folder);
             if ((File.GetAttributes(job.Stage) & FileAttributes.ReparsePoint) != 0) throw new IOException();
+            if (job.FileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            {
+                bool pdf;
+                using (var stream = File.OpenRead(job.Stage))
+                {
+                    byte[] signature = new byte[5];
+                    pdf = stream.Read(signature, 0, signature.Length) == signature.Length &&
+                        signature.AsSpan().SequenceEqual("%PDF-"u8);
+                }
+                if (!pdf)
+                {
+                    job.State = "failed"; job.Error = "Скачанные данные не имеют сигнатуры PDF.";
+                    CleanStage(job);
+                    _log(job.Error);
+                    return;
+                }
+            }
             string path = DownloadPaths.Unique(job.Folder, job.FileName, File.Exists);
             File.Move(job.Stage, path, overwrite: false);
             job.Path = path; job.Bytes = new FileInfo(path).Length; job.State = "completed";

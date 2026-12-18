@@ -1135,6 +1135,7 @@ public partial class MainWindow : Window
         SaveAsShown++;
         var mime = e.ContentMimeType ?? "";
         App.Log($"Окно «Сохранить как» движка ({(mime.Length > 0 ? mime : "?")})");
+        if (McpControlWindow.TryRoutePdfSave(tab, e)) return;
         if (SaveAsPathForTest != null)
         {
             e.SuppressDefaultDialog = true;

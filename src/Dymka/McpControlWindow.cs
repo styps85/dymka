@@ -154,6 +154,9 @@ sealed class McpControlWindow : Window
         _start.IsEnabled = !_starting;
     }
 
+    public static bool TryRoutePdfSave(BrowserTab tab, CoreWebView2SaveAsUIShowingEventArgs e) =>
+        _current?._session?.TryRoutePdfSave(tab, e) == true;
+
     public static bool TryRouteDownload(BrowserTab tab, CoreWebView2DownloadStartingEventArgs e, Action onCancel) =>
         _current?._session?.TryRouteDownload(tab, e, onCancel) == true;
 
